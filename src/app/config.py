@@ -30,6 +30,8 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8081
     log_level: str = "INFO"
+    log_rotation: str = "10 MB"
+    log_retention: str = "7 days"
 
     cpe_host: str = "192.168.8.1"
     cpe_username: str = "admin"
