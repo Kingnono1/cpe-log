@@ -72,8 +72,9 @@ _CHECK_TIMEOUT = 6.0
 _DOWNLOAD_CONNECT_TIMEOUT = 15.0
 _DOWNLOAD_READ_TIMEOUT = 60.0
 
-# Debian .deb 安装包（ar 归档）固定文件头魔数，用于拦截镜像返回 HTML 错误页。
+# 安装包固定文件头魔数，用于拦截镜像返回 HTML 错误页。
 _DEB_MAGIC = b"!<arch>\n"
+_EXE_MAGIC = b"MZ"
 
 # ---- 更新进度状态（供前端轮询展示进度条） ----
 _progress_lock = threading.Lock()
@@ -377,8 +378,13 @@ def _curl_get_text(url: str, proxy: str, timeout: float, accept: str) -> str:
     return res.stdout
 
 
+def _is_windows(platform: str | None = None) -> bool:
+    """判断目标平台是否为 Windows。"""
+    return (platform or sys.platform) == "win32"
+
+
 def _find_deb_asset(data: dict[str, object]) -> dict[str, str] | None:
-    """从 release 数据里挑出当前平台适用的安装包资产。"""
+    """从 release 数据里挑出 Linux .deb 安装包资产。"""
     assets = data.get("assets")
     if not isinstance(assets, list):
         return None
@@ -392,12 +398,43 @@ def _find_deb_asset(data: dict[str, object]) -> dict[str, str] | None:
     return None
 
 
-def _find_sha256_asset(data: dict[str, object], deb_name: str | None = None) -> str | None:
+def _find_platform_asset(
+    data: dict[str, object],
+    platform: str | None = None,
+) -> dict[str, str] | None:
+    """从 release 数据里挑出当前平台适用的安装包资产。"""
+    if not _is_windows(platform):
+        return _find_deb_asset(data)
+
+    assets = data.get("assets")
+    if not isinstance(assets, list):
+        return None
+    fallback: dict[str, str] | None = None
+    for a in assets:
+        if not isinstance(a, dict):
+            continue
+        name = str(a.get("name", ""))
+        url = a.get("browser_download_url")
+        if not isinstance(url, str):
+            continue
+        if name.endswith("-Setup.exe"):
+            return {"name": name, "url": url}
+        if name.endswith(".exe") and fallback is None:
+            fallback = {"name": name, "url": url}
+    return fallback
+
+
+def _find_sha256_asset(
+    data: dict[str, object],
+    asset_name: str | None = None,
+    platform: str | None = None,
+) -> str | None:
     """从 release assets 中找对应的 .sha256 下载链接。"""
     assets = data.get("assets")
     if not isinstance(assets, list):
         return None
-    expected = f"{deb_name}.sha256" if deb_name else None
+    expected = f"{asset_name}.sha256" if asset_name else None
+    fallback_suffix = ".exe.sha256" if _is_windows(platform) else ".deb.sha256"
     fallback: str | None = None
     for a in assets:
         if not isinstance(a, dict):
@@ -408,7 +445,7 @@ def _find_sha256_asset(data: dict[str, object], deb_name: str | None = None) -> 
             continue
         if expected and name == expected:
             return url
-        if name.endswith(".deb.sha256") and fallback is None:
+        if name.endswith(fallback_suffix) and fallback is None:
             fallback = url
     return fallback
 
@@ -447,14 +484,20 @@ def _parse_releases_atom(xml_text: str) -> str | None:
     return None
 
 
-def _build_release_urls_from_tag(tag: str) -> tuple[str, str, str, str]:
-    """根据 Release tag 按项目固定命名规范拼出页面、deb 名、deb 链接、sha256 链接。"""
+def _build_release_urls_from_tag(
+    tag: str,
+    platform: str | None = None,
+) -> tuple[str, str, str, str]:
+    """根据 Release tag 按项目固定命名规范拼出页面、安装包名、下载链接、sha256 链接。"""
     ver = tag.lstrip("vV")
-    deb_name = f"CPE-Log-{ver}-amd64.deb"
+    if _is_windows(platform):
+        asset_name = f"CPE-Log-{ver}-Setup.exe"
+    else:
+        asset_name = f"CPE-Log-{ver}-amd64.deb"
     page_url = f"https://github.com/{_GITHUB_OWNER}/{_GITHUB_REPO}/releases/tag/{tag}"
-    deb_url = f"{_GITHUB_DOWNLOAD_BASE}/{tag}/{deb_name}"
-    sha256_url = f"{deb_url}.sha256"
-    return page_url, deb_name, deb_url, sha256_url
+    asset_url = f"{_GITHUB_DOWNLOAD_BASE}/{tag}/{asset_name}"
+    sha256_url = f"{asset_url}.sha256"
+    return page_url, asset_name, asset_url, sha256_url
 
 
 def _parse_sha256_text(text: str) -> str | None:
@@ -484,6 +527,19 @@ def _is_valid_deb_file(path: str) -> bool:
             return fh.read(len(_DEB_MAGIC)) == _DEB_MAGIC
     except OSError:
         return False
+
+
+def _is_valid_installer_file(path: str) -> bool:
+    """校验安装包文件头魔数（.exe 校验 MZ，.deb 校验 !<arch>\\n）。"""
+    if path.lower().endswith(".exe"):
+        try:
+            if os.path.getsize(path) < len(_EXE_MAGIC):
+                return False
+            with open(path, "rb") as fh:
+                return fh.read(len(_EXE_MAGIC)) == _EXE_MAGIC
+        except OSError:
+            return False
+    return _is_valid_deb_file(path)
 
 
 def _short_err(exc: Exception) -> str:
@@ -550,17 +606,17 @@ def _check_via_api(channel: UpdateChannel) -> UpdateInfo | None:
     if not latest_s or not _normalize(latest_s):
         return None
     url_s = str(url) if isinstance(url, str) else _GITHUB_RELEASES_URL
-    asset = _find_deb_asset(data)
-    deb_name = asset["name"] if asset else None
-    deb_url = asset["url"] if asset else None
-    sha_url = _find_sha256_asset(data, deb_name)
-    if deb_url and not sha_url:
-        sha_url = f"{deb_url}.sha256"
+    asset = _find_platform_asset(data)
+    asset_name = asset["name"] if asset else None
+    asset_url = asset["url"] if asset else None
+    sha_url = _find_sha256_asset(data, asset_name)
+    if asset_url and not sha_url:
+        sha_url = f"{asset_url}.sha256"
     return UpdateInfo(
         latest=latest_s,
         url=url_s,
-        asset_name=deb_name,
-        asset_url=deb_url,
+        asset_name=asset_name,
+        asset_url=asset_url,
         sha256_url=sha_url,
         source=channel.name,
     )
@@ -801,8 +857,8 @@ def _download_deb(
             except ImportError:
                 _download_file_curl(url, dest, ch)
 
-            if not _is_valid_deb_file(dest):
-                raise RuntimeError("下载内容不是有效的 .deb 安装包")
+            if not _is_valid_installer_file(dest):
+                raise RuntimeError("下载内容不是有效的安装包")
 
             _set_progress("downloading", 99, f"正在校验安装包完整性（{ch.name}）…")
             expected = _fetch_expected_sha256(sha256_url, ch, channels)
@@ -833,49 +889,69 @@ def _download_deb(
     return None, detail
 
 
-def _restart_after_install(install_proc: subprocess.Popen) -> None:
-    """安装完成后自动重启软件。"""
-    launcher = shutil.which("cpe-log")
-    if not launcher:
-        launcher = "/usr/bin/cpe-log"
+def _request_app_shutdown(delay: float = 1.2) -> None:
+    """延迟关闭当前桌面窗口与进程，释放端口与文件锁以便新版本接管。"""
 
-    def _wait_and_restart() -> None:
+    def _shutdown() -> None:
+        time.sleep(max(0.1, delay))
         try:
-            install_proc.wait(timeout=1800)  # 最多等 30 分钟
-        except subprocess.TimeoutExpired:
-            logger.warning("安装进程超时，仍尝试重启")
-        time.sleep(2)
+            import webview
+
+            for win in list(getattr(webview, "windows", []) or []):
+                try:
+                    win.destroy()
+                except Exception:  # noqa: BLE001
+                    pass
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(0.5)
+        logger.info("旧版本进程即将退出以切换至新版本")
+        os._exit(0)
+
+    threading.Thread(
+        target=_shutdown,
+        name="update-shutdown",
+        daemon=True,
+    ).start()
+
+
+def _schedule_linux_restart(
+    old_pid: int | None = None,
+    launcher: str | None = None,
+) -> None:
+    """在独立会话中等待旧进程精确 PID 退出后再拉起新版本，避免误杀新进程。"""
+    pid = old_pid if old_pid is not None else os.getpid()
+    cmd_launcher = launcher or shutil.which("cpe-log") or "/usr/bin/cpe-log"
+    script = (
+        'sleep 1\n'
+        'kill -TERM "$1" 2>/dev/null || true\n'
+        'i=0\n'
+        'while kill -0 "$1" 2>/dev/null && [ "$i" -lt 25 ]; do\n'
+        '  sleep 0.2\n'
+        '  i=$((i + 1))\n'
+        'done\n'
+        'kill -KILL "$1" 2>/dev/null || true\n'
+        'sleep 0.5\n'
+        'exec "$2" >/dev/null 2>&1\n'
+    )
+    try:
         subprocess.Popen(  # noqa: S603
-            [launcher],
+            ["/bin/sh", "-c", script, "cpe-log-restart", str(pid), cmd_launcher],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
+            close_fds=True,
+            env=os.environ.copy(),
         )
-        time.sleep(1)
-        subprocess.run(  # noqa: S603
-            ["pkill", "-f", "/opt/cpe-log/cpe-log"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
-        )
-        subprocess.run(  # noqa: S603
-            ["pkill", "-f", "/usr/bin/cpe-log"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
-        )
-        logger.info("已自动重启新版本")
-
-    try:
-        threading.Thread(
-            target=_wait_and_restart,
-            name="update-restart",
-            daemon=True,
-        ).start()
-        logger.info("已安排安装完成后自动重启")
-    except (OSError, RuntimeError) as exc:
-        logger.warning(f"安排重启线程失败：{exc}")
+        logger.info(f"已安排独立重启进程（old_pid={pid}, launcher={cmd_launcher}）")
+    except OSError as exc:
+        logger.warning(f"启动独立重启进程失败：{exc}")
+    _request_app_shutdown(delay=1.2)
 
 
-def _install_deb_linux(deb_path: str) -> bool:
-    """用 pkexec 触发 dpkg 安装 deb（弹图形密码框），安装后自动重启软件。"""
+def _install_deb_linux(deb_path: str) -> tuple[bool, str]:
+    """用 pkexec 触发 dpkg 安装 deb，等待安装成功后关闭旧窗口并重启新版本。"""
     cmd: list[str] | None = None
     if shutil.which("pkexec"):
         cmd = ["pkexec", "dpkg", "-i", deb_path]
@@ -889,28 +965,62 @@ def _install_deb_linux(deb_path: str) -> bool:
             "当前环境缺少 pkexec，请手动执行：\n"
             f"sudo dpkg -i '{deb_path}'",
         )
-        return False
+        return False, "缺少 pkexec，请手动执行 sudo dpkg -i 安装"
 
     try:
         logger.info(f"启动安装命令：{' '.join(cmd)}")
         proc = subprocess.Popen(  # noqa: S603
             cmd,
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
         )
-        _restart_after_install(proc)
-        return True
+        rc = proc.wait(timeout=1800)
+    except subprocess.TimeoutExpired:
+        logger.warning("dpkg 安装超时")
+        return False, "安装超时，请重试"
     except OSError as exc:
         logger.warning(f"启动安装命令失败：{exc}")
         notify_user("安装失败", f"无法启动安装命令：{exc}")
-        return False
+        return False, f"无法启动安装命令：{exc}"
+
+    if rc != 0:
+        stderr = ""
+        try:
+            stderr = (proc.stderr.read() if proc.stderr else "").strip()
+        except OSError:
+            pass
+        logger.warning(f"dpkg 安装失败（退出码 {rc}）：{stderr[:200]}")
+        if rc in (126, 127):
+            return False, "已取消授权安装"
+        return False, f"dpkg 安装失败（退出码 {rc}）"
+
+    _schedule_linux_restart()
+    return True, "安装完成，正在重启新版本…"
+
+
+def _install_exe_windows(exe_path: str) -> tuple[bool, str]:
+    """启动 Windows Setup.exe 安装向导并关闭旧窗口以释放文件锁与端口。"""
+    startfile = getattr(os, "startfile", None)
+    if startfile is None:
+        return False, "当前环境不支持启动安装程序"
+    try:
+        logger.info(f"启动 Windows 安装程序：{exe_path}")
+        startfile(exe_path)
+    except OSError as exc:
+        logger.warning(f"启动安装程序失败：{exc}")
+        return False, f"无法启动安装程序：{exc}"
+
+    _request_app_shutdown(delay=1.5)
+    return True, "已启动安装程序，旧窗口即将关闭，完成后将自动打开新版本…"
 
 
 def _do_auto_update(info: UpdateInfo) -> None:
-    """执行自动更新：下载并校验安装包 → 提示安装。"""
-    if not sys.platform.startswith("linux"):
+    """执行自动更新：下载并校验安装包 → 安装 → 切换至新版本。"""
+    is_linux = sys.platform.startswith("linux")
+    is_win = _is_windows()
+    if not is_linux and not is_win:
         notify_user(
             "发现新版本",
             f"当前版本：{settings.app_version}\n最新版本：{info.latest}\n\n"
@@ -929,22 +1039,27 @@ def _do_auto_update(info: UpdateInfo) -> None:
         )
         if info.url:
             open_url(info.url)
-        _set_progress("error", 0, "未找到适用于当前平台的 .deb 安装包")
+        _set_progress("error", 0, "未找到适用于当前平台的安装包")
         return
 
     tmp = tempfile.mkdtemp(prefix="cpe-log-update-")
     logger.info(f"开始下载安装包：{info.asset_name}")
-    deb_path, err_detail = _download_deb(info.asset_url, tmp, info.sha256_url)
-    if not deb_path:
+    pkg_path, err_detail = _download_deb(info.asset_url, tmp, info.sha256_url)
+    if not pkg_path:
         _set_progress("error", 0, err_detail or "下载失败")
         return
 
-    _set_progress("installing", 100, "正在安装更新…")
-    installed = _install_deb_linux(deb_path)
+    if is_linux:
+        _set_progress("installing", 100, "正在安装更新，请在弹出的权限框授权…")
+        installed, msg = _install_deb_linux(pkg_path)
+    else:
+        _set_progress("installing", 100, "正在启动安装程序，请按向导完成安装…")
+        installed, msg = _install_exe_windows(pkg_path)
+
     _set_progress(
         "done" if installed else "error",
-        100,
-        "更新完成" if installed else "安装失败（缺少 pkexec 或用户取消）",
+        100 if installed else 0,
+        msg,
     )
 
 

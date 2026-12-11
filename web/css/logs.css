@@ -12,23 +12,6 @@
   z-index: 10;
 }
 
-.log-app-brand {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-}
-
-.log-brand-title {
-  font-size: 14px;
-  font-weight: 750;
-  color: var(--text-1);
-}
-
-.log-brand-sub {
-  font-size: 11px;
-  color: var(--text-3);
-}
-
 .log-workspace[hidden] { display: none; }
 
 /* ---------------------------------------------------------------- 顶栏 */

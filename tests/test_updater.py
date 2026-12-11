@@ -13,7 +13,10 @@ from app.utils.updater import (
     UpdateInfo,
     _build_release_urls_from_tag,
     _find_deb_asset,
+    _find_platform_asset,
+    _find_sha256_asset,
     _is_valid_deb_file,
+    _is_valid_installer_file,
     _normalize,
     _parse_releases_atom,
     _parse_sha256_text,
@@ -102,11 +105,17 @@ def test_parse_releases_atom_invalid_returns_none():
 
 
 def test_build_release_urls_from_tag():
-    page, name, deb_url, sha_url = _build_release_urls_from_tag("v2.24.0")
+    page, name, deb_url, sha_url = _build_release_urls_from_tag("v2.24.0", platform="linux")
     assert page.endswith("/releases/tag/v2.24.0")
     assert name == "CPE-Log-2.24.0-amd64.deb"
     assert deb_url.endswith("/releases/download/v2.24.0/CPE-Log-2.24.0-amd64.deb")
     assert sha_url == f"{deb_url}.sha256"
+
+    page_w, name_w, exe_url, sha_url_w = _build_release_urls_from_tag("v2.24.0", platform="win32")
+    assert page_w.endswith("/releases/tag/v2.24.0")
+    assert name_w == "CPE-Log-2.24.0-Setup.exe"
+    assert exe_url.endswith("/releases/download/v2.24.0/CPE-Log-2.24.0-Setup.exe")
+    assert sha_url_w == f"{exe_url}.sha256"
 
 
 def test_normalize_proxy_url():
@@ -157,6 +166,7 @@ def test_check_for_update_falls_back_to_mirror(monkeypatch: pytest.MonkeyPatch):
         return atom_xml
 
     monkeypatch.setattr(updater, "_http_get_text", fake_get)
+    monkeypatch.setattr(updater.sys, "platform", "linux")
     info = updater.check_for_update()
     assert info.latest == "v9.9.9"
     assert info.has_update is True
@@ -164,6 +174,11 @@ def test_check_for_update_falls_back_to_mirror(monkeypatch: pytest.MonkeyPatch):
     assert info.asset_name == "CPE-Log-9.9.9-amd64.deb"
     assert info.sha256_url and info.sha256_url.endswith(".deb.sha256")
     assert updater._get_last_channel() == ch_mirror
+
+    monkeypatch.setattr(updater.sys, "platform", "win32")
+    info_w = updater.check_for_update()
+    assert info_w.asset_name == "CPE-Log-9.9.9-Setup.exe"
+    assert info_w.sha256_url and info_w.sha256_url.endswith("-Setup.exe.sha256")
 
 
 def test_check_for_update_all_fail_returns_detail(monkeypatch: pytest.MonkeyPatch):
@@ -288,3 +303,93 @@ def test_detect_linux_desktop_proxies(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(updater, "_gsettings_get", lambda s, k: values.get((s, k), ""))
     proxies = updater._detect_linux_desktop_proxies()
     assert proxies == ["http://127.0.0.1:7890", "socks5h://127.0.0.1:7891"]
+
+
+def test_find_platform_asset_and_sha256_windows_and_linux():
+    data = {
+        "assets": [
+            {"name": "CPE-Log-1.0.1-amd64.deb", "browser_download_url": "https://x/deb"},
+            {"name": "CPE-Log-1.0.1-amd64.deb.sha256", "browser_download_url": "https://x/deb.sha256"},
+            {"name": "CPE-Log-1.0.1-Setup.exe", "browser_download_url": "https://x/setup.exe"},
+            {"name": "CPE-Log-1.0.1-Setup.exe.sha256", "browser_download_url": "https://x/setup.exe.sha256"},
+        ]
+    }
+    win_asset = _find_platform_asset(data, platform="win32")
+    assert win_asset == {"name": "CPE-Log-1.0.1-Setup.exe", "url": "https://x/setup.exe"}
+    assert _find_sha256_asset(data, win_asset["name"], platform="win32") == "https://x/setup.exe.sha256"
+
+    lin_asset = _find_platform_asset(data, platform="linux")
+    assert lin_asset == {"name": "CPE-Log-1.0.1-amd64.deb", "url": "https://x/deb"}
+    assert _find_sha256_asset(data, lin_asset["name"], platform="linux") == "https://x/deb.sha256"
+
+
+def test_is_valid_installer_file_exe(tmp_path: Path):
+    good_exe = tmp_path / "CPE-Log-1.0.1-Setup.exe"
+    good_exe.write_bytes(b"MZ\x90\x00fake-pe-installer")
+    assert _is_valid_installer_file(str(good_exe)) is True
+
+    bad_exe = tmp_path / "bad-Setup.exe"
+    bad_exe.write_bytes(b"<html>502 Bad Gateway</html>")
+    assert _is_valid_installer_file(str(bad_exe)) is False
+
+
+def test_install_deb_linux_waits_and_respects_cancel(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(updater.shutil, "which", lambda name: "/usr/bin/pkexec" if name == "pkexec" else None)
+
+    restarted: list[bool] = []
+    monkeypatch.setattr(updater, "_schedule_linux_restart", lambda *a, **kw: restarted.append(True))
+
+    class FakeProc:
+        def __init__(self, rc: int) -> None:
+            self._rc = rc
+            self.stderr = None
+
+        def wait(self, timeout=None):
+            return self._rc
+
+    monkeypatch.setattr(updater.subprocess, "Popen", lambda *a, **kw: FakeProc(126))
+    ok_cancel, msg_cancel = updater._install_deb_linux("/tmp/pkg.deb")
+    assert ok_cancel is False
+    assert "取消" in msg_cancel
+    assert restarted == []
+
+    monkeypatch.setattr(updater.subprocess, "Popen", lambda *a, **kw: FakeProc(0))
+    ok_done, msg_done = updater._install_deb_linux("/tmp/pkg.deb")
+    assert ok_done is True
+    assert "重启" in msg_done
+    assert restarted == [True]
+
+
+def test_schedule_linux_restart_uses_exact_pid_and_no_pkill(monkeypatch: pytest.MonkeyPatch):
+    launched: list[tuple[list[str], dict[str, object]]] = []
+    shutdowns: list[float] = []
+
+    def fake_popen(cmd, **kw):
+        launched.append((cmd, kw))
+        return None
+
+    monkeypatch.setattr(updater.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(updater, "_request_app_shutdown", lambda delay=1.2: shutdowns.append(delay))
+
+    updater._schedule_linux_restart(old_pid=43210, launcher="/usr/bin/cpe-log")
+    assert len(launched) == 1
+    cmd, kw = launched[0]
+    assert cmd[:2] == ["/bin/sh", "-c"]
+    assert "pkill" not in cmd[2]
+    assert cmd[3:] == ["cpe-log-restart", "43210", "/usr/bin/cpe-log"]
+    assert kw.get("start_new_session") is True
+    assert len(shutdowns) == 1
+
+
+def test_install_exe_windows_starts_setup_and_shuts_down(monkeypatch: pytest.MonkeyPatch):
+    started: list[str] = []
+    shutdowns: list[float] = []
+
+    monkeypatch.setattr(updater.os, "startfile", lambda p: started.append(p), raising=False)
+    monkeypatch.setattr(updater, "_request_app_shutdown", lambda delay=1.5: shutdowns.append(delay))
+
+    ok, msg = updater._install_exe_windows(r"C:\Temp\CPE-Log-1.0.1-Setup.exe")
+    assert ok is True
+    assert "安装" in msg
+    assert started == [r"C:\Temp\CPE-Log-1.0.1-Setup.exe"]
+    assert len(shutdowns) == 1
