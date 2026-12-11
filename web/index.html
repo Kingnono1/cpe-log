@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>CPELog - CPE 日志诊断工作台</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/static/css/theme.css?v=20261211a" />
+  <link rel="stylesheet" href="/static/css/logs.css?v=20261211a" />
+</head>
+
+<body>
+  <header class="header">
+    <div class="log-app-brand">
+      <span class="log-brand-title">CPELog</span>
+      <span class="log-brand-sub">CPE Syslog 诊断工作台</span>
+    </div>
+
+    <div class="header-spacer"></div>
+
+    <div class="badges">
+      <span class="badge" id="badgeMode" title="当前运行模式与数据目录">
+        <span class="dot"></span><span class="txt">加载中</span>
+      </span>
+    </div>
+
+    <button class="btn icon" id="btnCheckUpdate" title="检查软件更新"><svg class="ic" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg></button>
+  </header>
+
+  <section class="log-workspace" id="logWorkspace">
+    <header class="log-top">
+      <div class="log-top-left">
+        <span class="log-title">日志诊断</span>
+        <select id="logBatch" title="选择已导入的日志包"></select>
+        <button class="btn primary" id="btnLogImport"><svg class="ic" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z" stroke="currentColor" stroke-width="2" stroke-linejoin="round" fill="none"/></svg> 导入日志包</button>
+        <input type="file" id="logFile" accept=".gz,.tgz,.tar,.log,.txt" hidden />
+        <button class="btn icon" id="btnLogRefresh" title="重新加载当前批次"><svg class="ic" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg></button>
+        <button class="btn icon danger" id="btnLogDelete" title="删除当前批次"><svg class="ic" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/> <path d="M10 11v6M14 11v6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+        <button class="btn small log-live-toggle" id="btnToggleLiveBar" title="展开/收起实时监听与 CPE 自动配置栏"><span class="log-live-mini-dot" id="logLiveMiniDot"></span>实时采集 / 连接 CPE</button>
+        <button class="btn small" id="btnLogExportFiltered" title="导出当前筛选结果（TXT）">导出当前</button>
+        <button class="btn small" id="btnLogExportTxt" title="导出当前批次全部日志（TXT）">导出全量</button>
+      </div>
+      <div class="log-top-right">
+        <span class="log-import" id="logImportStatus">离线模式 · 尚未导入</span>
+        <div class="log-progress" id="logProgressWrap" hidden>
+          <div id="logProgress"></div>
+        </div>
+      </div>
+    </header>
+
+    <div class="log-live" id="logLiveBar" hidden>
+      <span class="log-live-dot" id="logLiveDot"></span>
+      <span class="log-live-title">日志服务器</span>
+      <input id="logLiveBind" list="logLiveBindList" placeholder="IP，如 192.168.8.211"
+        autocomplete="off" spellcheck="false" title="同一个 IP 用于本机监听和写入 CPE 远程日志" />
+      <datalist id="logLiveBindList"></datalist>
+      <input type="number" id="logLivePort" value="5515" min="1" max="65535" title="UDP/TCP 端口；自动配置会写 IP:5515，设备只接受 IP 时才用 514" />
+      <button class="btn primary small" id="btnLiveStart">开始监听</button>
+      <button class="btn small" id="btnLiveStop" disabled>停止</button>
+      <button class="btn small" id="btnLiveAuto" title="登录 CPE，把远程日志指向本机 IP:端口">自动配置 CPE</button>
+      <button class="btn small" id="btnBackfillStop" hidden title="停止 HTTP 补漏">停补漏</button>
+      <span class="log-live-status" id="logLiveStatus">未启动</span>
+      <span class="log-live-status" id="logBackfillStatus">补漏未启动</span>
+      <span class="log-live-hint" id="logLiveHint">在 CPE 远程日志填本机 IP:5515</span>
+    </div>
+
+    <div class="log-grid">
+      <aside class="log-side">
+        <div class="log-side-block">
+          <div class="log-side-title">预设</div>
+          <div class="log-presets" id="logPresets">
+            <button data-preset="all" class="active">全部</button>
+            <button data-preset="issue">异常</button>
+            <button data-preset="net">注网</button>
+            <button data-preset="signal">信号</button>
+            <button data-preset="dial">拨号</button>
+            <button data-preset="temp">温度</button>
+          </div>
+        </div>
+
+        <div class="log-side-block">
+          <div class="log-side-title">级别</div>
+          <div class="log-levels" id="logLevels"></div>
+        </div>
+
+        <div class="log-side-block" id="logHostBlock" hidden>
+          <div class="log-side-title">主机</div>
+          <select id="logHost"><option value="">全部</option></select>
+        </div>
+
+        <div class="log-side-block">
+          <div class="log-side-title">进程</div>
+          <select id="logProc"><option value="">全部</option></select>
+        </div>
+
+        <div class="log-side-block">
+          <div class="log-side-title">高亮关键字 <button class="log-side-clear" id="btnHlClear" hidden title="清空已选高亮">清空</button></div>
+          <div class="log-hl-chips" id="logHlChips"></div>
+          <div class="log-hl-add">
+            <input id="logHighlight" placeholder="添加自定义词，回车加入" autocomplete="off" spellcheck="false" />
+            <button class="btn small" id="btnHlAdd" title="添加高亮词">+</button>
+          </div>
+        </div>
+
+        <div class="log-side-block">
+          <div class="log-side-title">时间范围</div>
+          <input type="datetime-local" id="logFrom" title="开始时间" />
+          <input type="datetime-local" id="logTo" title="结束时间" />
+          <div class="log-mini-row">
+            <button class="btn" id="btnLogTimeApply">应用</button>
+            <button class="btn fixed" id="btnLogTimeReset">重置</button>
+          </div>
+        </div>
+
+        <div class="log-side-block log-bookmark-block">
+          <div class="log-side-title">收藏 <span class="log-count" id="logBookmarkCount">0</span></div>
+          <div class="log-bookmark-list" id="logBookmarks"></div>
+        </div>
+      </aside>
+
+      <main class="log-main">
+        <div class="log-toolbar">
+          <span class="log-count" id="logCount">0 条</span>
+          <span class="log-toolbar-hint" id="logHint">导入 syslog.tar.gz 开始</span>
+          <div class="log-toolbar-actions">
+            <button class="btn small" id="btnLogFollow" title="回放时自动滚动到当前时间">跟随回放</button>
+            <button class="btn small" id="btnLogClearFilters" hidden>清除筛选</button>
+          </div>
+        </div>
+        <div class="log-searchbar">
+          <div class="log-search-input-wrap">
+            <input id="logSearch" placeholder="搜索关键字（空格=与，-词=排除，按 / 聚焦）" autocomplete="off" spellcheck="false" />
+            <button class="btn icon small" id="btnSearchRegex" title="切换正则表达式搜索">.*</button>
+            <button class="btn icon small" id="btnSearchClear" title="清空搜索" hidden>×</button>
+          </div>
+          <div class="log-issue-nav">
+            <button class="btn small" id="btnPrevIssue" title="跳到上一条异常">▲ 上条异常</button>
+            <span class="log-issue-pos" id="logIssuePos">0/0</span>
+            <button class="btn small" id="btnNextIssue" title="跳到下一条异常">▼ 下条异常</button>
+          </div>
+        </div>
+        <div class="log-context-bar" id="logContextBar" hidden>
+          <span id="logContextTitle">正在查看上下文（前后各 50 条）</span>
+          <button class="btn small" id="btnExitContext">返回筛选视图 (Esc)</button>
+        </div>
+        <div class="log-list" id="logList">
+          <div class="log-rows" id="logRows"></div>
+          <div class="log-empty" id="logEmpty">
+            <div class="log-empty-icon"><svg class="ic" viewBox="0 0 24 24"><path d="M4 7l8-4 8 4-8 4-8-4z" stroke="currentColor" stroke-width="2" stroke-linejoin="round" fill="none"/> <path d="M4 12l8 4 8-4M4 17l8 4 8-4" stroke="currentColor" stroke-width="2" stroke-linejoin="round" fill="none"/></svg></div>
+            <div class="log-empty-title" id="logEmptyTitle">还没有日志</div>
+            <div class="log-empty-text" id="logEmptyText">导入 <b>syslog.tar.gz</b> 或单个日志文件，开始诊断</div>
+            <button class="btn primary" id="btnLogEmptyImport">导入日志包</button>
+          </div>
+        </div>
+      </main>
+
+      <aside class="log-inspector">
+        <div class="log-at-cards log-at-cards-pinned" id="logAtCards"></div>
+        <div class="log-tabs" id="logTabs">
+          <button data-tab="at" class="active">AT 命令</button>
+          <button data-tab="detail">日志详情</button>
+        </div>
+        <div class="log-inspector-body">
+          <div class="log-at-pane" id="logAtPane">
+            <div class="log-at-search"><input id="logAtSearch" placeholder="过滤 AT 命令" autocomplete="off" spellcheck="false" /></div>
+            <div class="log-at-list" id="logAtList"></div>
+          </div>
+          <div class="log-detail-pane" id="logDetailPane" hidden>
+            <div class="log-detail-empty" id="logDetailEmpty">点击左侧日志查看完整内容</div>
+            <div class="log-detail" id="logDetail" hidden>
+              <div class="log-detail-meta" id="logDetailMeta"></div>
+              <pre class="log-detail-pre" id="logDetailPre"></pre>
+              <div class="log-detail-actions">
+                <button class="btn small" id="btnDetailContext" title="查看该日志前后各 50 条原始上下文">查看上下文</button>
+                <button class="btn small" id="btnDetailFilterProc" title="按此进程筛选">只看此进程</button>
+                <button class="btn small" id="btnDetailFilterAt" title="按此 AT 命令筛选" hidden>只看此 AT</button>
+                <button class="btn small" id="btnDetailBookmark"><svg class="ic" viewBox="0 0 24 24"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9L12 3z" stroke="currentColor" stroke-width="2" stroke-linejoin="round" fill="none"/></svg> 收藏</button>
+                <button class="btn small" id="btnDetailCopy">复制</button>
+                <button class="btn small" id="btnDetailReplay" title="在图表与指标栏定位到该时刻">定位时间</button>
+              </div>
+              <div class="log-note-wrap" id="logNoteWrap" hidden>
+                <label>收藏备注</label>
+                <textarea id="logNote" rows="2" placeholder="为什么关注这条日志"></textarea>
+                <button class="btn" id="btnNoteSave">保存备注</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <footer class="log-bottom" id="logBottom">
+      <div class="log-bottom-resizer" id="logBottomResizer" title="上下拖动调整曲线区高度"></div>
+      <div class="log-chart-head">
+        <div class="log-chart-tabs" id="logChartTabs">
+          <button data-chart="rsrp" class="active">功率</button>
+          <button data-chart="sinr">信号质量</button>
+          <button data-chart="rate">速率</button>
+          <button data-chart="temp">温度</button>
+        </div>
+        <div class="log-chart-legend" id="logChartLegend"></div>
+        <div class="log-chart-actions">
+          <div class="log-chart-range" id="logChartRange">
+            <button data-range="0" class="active">全部</button>
+            <button data-range="3600">1h</button>
+            <button data-range="1800">30m</button>
+            <button data-range="600">10m</button>
+            <button data-range="300">5m</button>
+          </div>
+          <button class="btn small" id="btnChartZoomReset" hidden title="恢复缩放（也可双击图表）">重置缩放</button>
+          <button class="btn small" id="btnChartCollapse" title="折叠或展开曲线区域">折叠</button>
+        </div>
+      </div>
+      <div class="log-chart-wrap" id="logChartWrap">
+        <canvas id="logChart"></canvas>
+        <div class="log-chart-tip" id="logChartTip" hidden></div>
+        <div class="log-chart-empty" id="logChartEmpty">没有可绘制的指标</div>
+      </div>
+      <div class="log-replay">
+        <button class="btn icon" id="btnReplayPlay" title="播放/暂停"><svg class="ic" viewBox="0 0 24 24"><path d="M7 5l12 7-12 7V5z" fill="currentColor"/></svg></button>
+        <select id="selReplaySpeed" title="回放速度">
+          <option value="1">1×</option>
+          <option value="10">10×</option>
+          <option value="60" selected>60×</option>
+          <option value="300">300×</option>
+        </select>
+        <span class="log-replay-time" id="logReplayTime">—</span>
+        <input type="range" id="logReplayRange" min="0" max="1000" value="1000" />
+        <span class="log-replay-range" id="logReplayRangeLabel">—</span>
+        <button class="btn small" id="btnReplayExit" title="回到最新">最新</button>
+      </div>
+    </footer>
+
+    <div class="log-drop" id="logDrop" hidden><div>松开导入日志包</div></div>
+
+    <div class="log-modal" id="logAutoModal" hidden>
+      <div class="log-modal-card">
+        <div class="log-modal-head">
+          <span>自动配置 CPE 远程日志</span>
+          <button class="btn icon" id="btnAutoClose" title="关闭">×</button>
+        </div>
+        <div class="log-modal-body">
+          <div class="log-modal-hint">
+            会登录 CPE，把远程日志服务器改成 <b>本机监听 IP:端口</b>，并回读确认。
+            CPE 页面没有端口输入框也可以试；设备只接受纯 IP 时会回退到 514。
+          </div>
+          <div class="log-modal-grid">
+            <label>CPE IP<input id="autoHost" placeholder="192.168.8.1" autocomplete="off" spellcheck="false" /></label>
+            <label>账号<input id="autoUser" value="admin" autocomplete="off" spellcheck="false" /></label>
+            <label class="full">密码<input id="autoPass" type="password" placeholder="已保存可留空" autocomplete="new-password" /></label>
+          </div>
+          <label class="log-modal-check">
+            <input type="checkbox" id="autoBackfill" checked />
+            同时启动 HTTP 补漏（30 秒拉一次 /goform/down）
+          </label>
+          <div class="log-modal-hint" id="autoHint">
+            使用上方「日志服务器」IP/端口：同一个 IP 既用于本机监听，也会写进 CPE 远程日志。
+            如果 IP 是 0.0.0.0，会自动解析到 CPE 的网卡地址。
+          </div>
+        </div>
+        <div class="log-modal-actions">
+          <button class="btn" id="btnAutoCancel">取消</button>
+          <button class="btn primary" id="btnAutoRun">自动配置并监听</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="update-progress" id="updateProgress" hidden>
+      <div class="update-progress-card" role="dialog" aria-modal="true" aria-label="更新进度">
+        <div class="update-progress-head">
+          <span class="up-title" id="upTitle">软件更新</span>
+          <span class="up-percent" id="upPercent">0%</span>
+        </div>
+        <div class="up-bar" id="upBar"><div class="up-bar-fill" id="upBarFill"></div></div>
+        <div class="up-msg" id="upMsg">正在下载更新…</div>
+        <div class="up-proxy" id="upProxyBox" hidden>
+          <label class="up-proxy-label" for="upProxyInput">可选：配置代理后重试（留空走国内镜像/直连）</label>
+          <div class="up-proxy-row">
+            <input id="upProxyInput" type="text" placeholder="如 http://127.0.0.1:7890" autocomplete="off" spellcheck="false" />
+            <button class="btn" id="btnUpSaveRetry" type="button">保存并重试</button>
+          </div>
+        </div>
+        <div class="up-actions" id="upActions" hidden>
+          <button class="btn" id="btnUpCancel">取消</button>
+          <button class="btn primary" id="btnUpConfirm">立即更新</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <script src="/static/js/logs.js?v=20261211a"></script>
+</body>
+
+</html>

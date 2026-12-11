@@ -1,0 +1,41 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cpe-log"
+dynamic = ["version"]
+description = "CPE Syslog 独立日志诊断工作台（支持离线导入、UDP/TCP 实时监听、HTTP 补漏、AT 解析与信号曲线）"
+requires-python = ">=3.9"
+dependencies = [
+    "fastapi>=0.115,<1.0",
+    "uvicorn[standard]>=0.30,<1.0",
+    "pydantic>=2.7,<3.0",
+    "pydantic-settings>=2.3,<3.0",
+    "python-multipart>=0.0.9",
+    "loguru>=0.7,<1.0",
+    "httpx>=0.27,<1.0",
+    "pycryptodome>=3.20,<4.0",
+]
+
+[project.optional-dependencies]
+desktop = [
+    "pywebview>=4.4",
+]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+cpe-log = "app.desktop:main"
+
+[tool.hatch.version]
+path = "VERSION"
+pattern = "^(?P<version>.+)$"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/app"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
