@@ -889,11 +889,46 @@ def _download_deb(
     return None, detail
 
 
+def _clean_subprocess_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
+    """清理 PyInstaller 注入的运行环境变量，避免子进程或重启新版本加载旧目录库。"""
+    env = dict(os.environ if base_env is None else base_env)
+    if "LD_LIBRARY_PATH_ORIG" in env:
+        orig = env.pop("LD_LIBRARY_PATH_ORIG", "")
+        if orig:
+            env["LD_LIBRARY_PATH"] = orig
+        else:
+            env.pop("LD_LIBRARY_PATH", None)
+    elif "LD_LIBRARY_PATH" in env:
+        ld_path = env["LD_LIBRARY_PATH"]
+        if any(marker in ld_path for marker in ("_internal", "_MEI", "/opt/cpe-tracker", "/opt/cpe-log")):
+            env.pop("LD_LIBRARY_PATH", None)
+
+    for key in (
+        "PYTHONPATH",
+        "PYTHONHOME",
+        "GI_TYPELIB_PATH",
+        "TCL_LIBRARY",
+        "TK_LIBRARY",
+        "_MEIPASS",
+        "_MEIPASS2",
+        "QT_PLUGIN_PATH",
+    ):
+        env.pop(key, None)
+    return env
+
+
 def _request_app_shutdown(delay: float = 1.2) -> None:
     """延迟关闭当前桌面窗口与进程，释放端口与文件锁以便新版本接管。"""
+    wait_s = max(0.2, delay)
+
+    def _hard_exit() -> None:
+        # GTK/WinForms 跨线程调用 win.destroy() 可能挂起，独立的硬退出兜底确保旧进程必定退出
+        time.sleep(wait_s + 1.5)
+        logger.info("旧版本进程即将强制退出以切换至新版本")
+        os._exit(0)
 
     def _shutdown() -> None:
-        time.sleep(max(0.1, delay))
+        time.sleep(wait_s)
         try:
             import webview
 
@@ -904,10 +939,15 @@ def _request_app_shutdown(delay: float = 1.2) -> None:
                     pass
         except Exception:  # noqa: BLE001
             pass
-        time.sleep(0.5)
+        time.sleep(0.4)
         logger.info("旧版本进程即将退出以切换至新版本")
         os._exit(0)
 
+    threading.Thread(
+        target=_hard_exit,
+        name="update-hard-exit",
+        daemon=True,
+    ).start()
     threading.Thread(
         target=_shutdown,
         name="update-shutdown",
@@ -923,15 +963,25 @@ def _schedule_linux_restart(
     pid = old_pid if old_pid is not None else os.getpid()
     cmd_launcher = launcher or shutil.which("cpe-log") or "/usr/bin/cpe-log"
     script = (
-        'sleep 1\n'
-        'kill -TERM "$1" 2>/dev/null || true\n'
-        'i=0\n'
-        'while kill -0 "$1" 2>/dev/null && [ "$i" -lt 25 ]; do\n'
-        '  sleep 0.2\n'
-        '  i=$((i + 1))\n'
-        'done\n'
-        'kill -KILL "$1" 2>/dev/null || true\n'
-        'sleep 0.5\n'
+        'STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/cpe-log"\n'
+        'mkdir -p "$STATE_DIR" 2>/dev/null || STATE_DIR="/tmp"\n'
+        'RLOG="$STATE_DIR/restart.log"\n'
+        '{\n'
+        '  echo "==== $(date -Is 2>/dev/null || date) restart old_pid=$1 launcher=$2 ===="\n'
+        '  sleep 1\n'
+        '  kill -TERM "$1" 2>/dev/null || true\n'
+        '  i=0\n'
+        '  while kill -0 "$1" 2>/dev/null && [ "$i" -lt 25 ]; do\n'
+        '    sleep 0.2\n'
+        '    i=$((i + 1))\n'
+        '  done\n'
+        '  if kill -0 "$1" 2>/dev/null; then\n'
+        '    echo "old_pid=$1 still alive, sending SIGKILL"\n'
+        '    kill -KILL "$1" 2>/dev/null || true\n'
+        '    sleep 0.5\n'
+        '  fi\n'
+        '  echo "launching $2"\n'
+        '} >> "$RLOG" 2>&1\n'
         'exec "$2" >/dev/null 2>&1\n'
     )
     try:
@@ -942,12 +992,21 @@ def _schedule_linux_restart(
             stderr=subprocess.DEVNULL,
             start_new_session=True,
             close_fds=True,
-            env=os.environ.copy(),
+            env=_clean_subprocess_env(),
         )
         logger.info(f"已安排独立重启进程（old_pid={pid}, launcher={cmd_launcher}）")
     except OSError as exc:
         logger.warning(f"启动独立重启进程失败：{exc}")
     _request_app_shutdown(delay=1.2)
+
+
+def _read_log_tail(path: str, max_chars: int = 300) -> str:
+    """读取安装日志文件尾部用于错误诊断。"""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return fh.read()[-max_chars:].strip()
+    except OSError:
+        return ""
 
 
 def _install_deb_linux(deb_path: str) -> tuple[bool, str]:
@@ -967,31 +1026,41 @@ def _install_deb_linux(deb_path: str) -> tuple[bool, str]:
         )
         return False, "缺少 pkexec，请手动执行 sudo dpkg -i 安装"
 
+    log_dir = os.path.dirname(os.path.abspath(deb_path))
+    if not os.path.isdir(log_dir):
+        log_dir = tempfile.gettempdir()
+    install_log = os.path.join(log_dir, "dpkg-install.log")
+
     try:
         logger.info(f"启动安装命令：{' '.join(cmd)}")
-        proc = subprocess.Popen(  # noqa: S603
-            cmd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        rc = proc.wait(timeout=1800)
-    except subprocess.TimeoutExpired:
-        logger.warning("dpkg 安装超时")
-        return False, "安装超时，请重试"
+        with open(install_log, "w", encoding="utf-8", errors="replace") as log_fh:
+            proc = subprocess.Popen(  # noqa: S603
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+                close_fds=True,
+                env=_clean_subprocess_env(),
+            )
+            try:
+                rc = proc.wait(timeout=300)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                except Exception:  # noqa: BLE001
+                    pass
+                tail = _read_log_tail(install_log)
+                logger.warning(f"dpkg 安装超时：{tail}")
+                return False, "安装超时，请重试"
     except OSError as exc:
         logger.warning(f"启动安装命令失败：{exc}")
         notify_user("安装失败", f"无法启动安装命令：{exc}")
         return False, f"无法启动安装命令：{exc}"
 
     if rc != 0:
-        stderr = ""
-        try:
-            stderr = (proc.stderr.read() if proc.stderr else "").strip()
-        except OSError:
-            pass
-        logger.warning(f"dpkg 安装失败（退出码 {rc}）：{stderr[:200]}")
+        tail = _read_log_tail(install_log)
+        logger.warning(f"dpkg 安装失败（退出码 {rc}）：{tail}")
         if rc in (126, 127):
             return False, "已取消授权安装"
         return False, f"dpkg 安装失败（退出码 {rc}）"

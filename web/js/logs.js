@@ -2999,6 +2999,8 @@
 
   var updateTimer = null;
   var lastUpdateProxy = '';
+  var updateLastPhase = 'idle';
+  var updatePollFails = 0;
 
   function setUpdateProgress(pct, msg) {
     $('upPercent').textContent = pct + '%';
@@ -3056,11 +3058,31 @@
     box.hidden = false;
   }
 
+  function waitForRestartReload() {
+    var tries = 0;
+    var timer = setInterval(function () {
+      tries += 1;
+      fetch('/api/v1/health', { cache: 'no-store' })
+        .then(function (r) {
+          if (r && r.ok) {
+            clearInterval(timer);
+            window.location.reload();
+          }
+        })
+        .catch(function () {});
+      if (tries >= 30) clearInterval(timer);
+    }, 1000);
+  }
+
   function startUpdateProgress() {
     stopUpdateProgress();
+    updateLastPhase = 'idle';
+    updatePollFails = 0;
     updateTimer = setInterval(function () {
       fetch('/api/v1/update/progress').then(function (r) { return r.json(); }).then(function (p) {
         if (!p) return;
+        updatePollFails = 0;
+        updateLastPhase = p.phase || 'idle';
         setUpdateProgress(p.percent || 0, p.message || '');
         if (p.phase === 'done') {
           stopUpdateProgress();
@@ -3069,7 +3091,14 @@
           stopUpdateProgress();
           showUpdateFail(null, p.message || '下载或安装失败', lastUpdateProxy);
         }
-      }).catch(function () {});
+      }).catch(function () {
+        updatePollFails += 1;
+        if ((updateLastPhase === 'installing' || updateLastPhase === 'done') && updatePollFails >= 2) {
+          stopUpdateProgress();
+          setUpdateProgress(100, '旧版本已退出，正在等待新版本启动…');
+          waitForRestartReload();
+        }
+      });
     }, 600);
   }
 

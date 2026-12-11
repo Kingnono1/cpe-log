@@ -333,31 +333,88 @@ def test_is_valid_installer_file_exe(tmp_path: Path):
     assert _is_valid_installer_file(str(bad_exe)) is False
 
 
-def test_install_deb_linux_waits_and_respects_cancel(monkeypatch: pytest.MonkeyPatch):
+def test_install_deb_linux_waits_and_respects_cancel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     monkeypatch.setattr(updater.shutil, "which", lambda name: "/usr/bin/pkexec" if name == "pkexec" else None)
 
     restarted: list[bool] = []
     monkeypatch.setattr(updater, "_schedule_linux_restart", lambda *a, **kw: restarted.append(True))
 
+    deb = tmp_path / "pkg.deb"
+    deb.write_bytes(b"fake-deb")
+
+    popen_kwargs: list[dict[str, object]] = []
+
     class FakeProc:
         def __init__(self, rc: int) -> None:
             self._rc = rc
-            self.stderr = None
 
         def wait(self, timeout=None):
             return self._rc
 
-    monkeypatch.setattr(updater.subprocess, "Popen", lambda *a, **kw: FakeProc(126))
-    ok_cancel, msg_cancel = updater._install_deb_linux("/tmp/pkg.deb")
+    def make_popen(rc: int):
+        def _fake_popen(*a, **kw):
+            popen_kwargs.append(kw)
+            return FakeProc(rc)
+        return _fake_popen
+
+    monkeypatch.setattr(updater.subprocess, "Popen", make_popen(126))
+    ok_cancel, msg_cancel = updater._install_deb_linux(str(deb))
     assert ok_cancel is False
     assert "取消" in msg_cancel
     assert restarted == []
+    assert popen_kwargs[-1].get("stdout") not in (None, updater.subprocess.PIPE)
+    assert popen_kwargs[-1].get("stderr") == updater.subprocess.STDOUT
 
-    monkeypatch.setattr(updater.subprocess, "Popen", lambda *a, **kw: FakeProc(0))
-    ok_done, msg_done = updater._install_deb_linux("/tmp/pkg.deb")
+    monkeypatch.setattr(updater.subprocess, "Popen", make_popen(0))
+    ok_done, msg_done = updater._install_deb_linux(str(deb))
     assert ok_done is True
     assert "重启" in msg_done
     assert restarted == [True]
+
+
+def test_clean_subprocess_env_strips_pyinstaller_vars():
+    dirty = {
+        "PATH": "/usr/bin:/bin",
+        "DISPLAY": ":0",
+        "HOME": "/home/test",
+        "LD_LIBRARY_PATH": "/opt/cpe-log/_internal",
+        "LD_LIBRARY_PATH_ORIG": "/usr/local/lib",
+        "PYTHONPATH": "/opt/cpe-log/_internal",
+        "GI_TYPELIB_PATH": "/opt/cpe-log/_internal/gi_typelibs",
+        "_MEIPASS": "/tmp/_MEI12345",
+    }
+    cleaned = updater._clean_subprocess_env(dirty)
+    assert cleaned["LD_LIBRARY_PATH"] == "/usr/local/lib"
+    assert "LD_LIBRARY_PATH_ORIG" not in cleaned
+    for k in ("PYTHONPATH", "GI_TYPELIB_PATH", "_MEIPASS"):
+        assert k not in cleaned
+    assert cleaned["DISPLAY"] == ":0"
+    assert cleaned["HOME"] == "/home/test"
+
+
+def test_install_deb_linux_timeout_kills_proc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(updater.shutil, "which", lambda name: "/usr/bin/pkexec" if name == "pkexec" else None)
+    deb = tmp_path / "pkg.deb"
+    deb.write_bytes(b"fake-deb")
+
+    killed: list[bool] = []
+
+    class HangingProc:
+        def wait(self, timeout=None):
+            if not killed:
+                raise updater.subprocess.TimeoutExpired(cmd="pkexec", timeout=timeout or 300)
+            return -9
+
+        def kill(self):
+            killed.append(True)
+
+    monkeypatch.setattr(updater.subprocess, "Popen", lambda *a, **kw: HangingProc())
+    ok, msg = updater._install_deb_linux(str(deb))
+    assert ok is False
+    assert "超时" in msg
+    assert killed == [True]
 
 
 def test_schedule_linux_restart_uses_exact_pid_and_no_pkill(monkeypatch: pytest.MonkeyPatch):

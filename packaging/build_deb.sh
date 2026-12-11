@@ -177,11 +177,18 @@ EOF
 cat > "$DEBROOT/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
+run_t() {
+    if command -v timeout >/dev/null 2>&1; then
+        timeout 8 "$@" || true
+    else
+        "$@" || true
+    fi
+}
 if command -v update-desktop-database >/dev/null 2>&1; then
-    update-desktop-database -q /usr/share/applications || true
+    run_t update-desktop-database -q /usr/share/applications
 fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
-    gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+    run_t gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor
 fi
 # 麒麟（Kylin/UKUI）用独立的图标缩略图缓存，损坏后新图标永远不显示。
 # 升级安装时清掉它，让新图标立即生效，避免「图标消失」。
@@ -210,7 +217,7 @@ create_desktop_link() {
         REAL_HOME="$(getent passwd "$REAL_USER" 2>/dev/null | cut -d: -f6)"
         [ -z "$REAL_HOME" ] && exit 0
         # 用真实用户身份查桌面目录（XDG 标准，兼容中文桌面）
-        DESK_DIR="$(su "$REAL_USER" -s /bin/sh -c 'xdg-user-dir DESKTOP 2>/dev/null' 2>/dev/null || true)"
+        DESK_DIR="$(run_t su "$REAL_USER" -s /bin/sh -c 'xdg-user-dir DESKTOP 2>/dev/null' 2>/dev/null || true)"
         if [ -z "$DESK_DIR" ] || [ ! -d "$DESK_DIR" ]; then
             DESK_DIR="$REAL_HOME/Desktop"
         fi
@@ -221,7 +228,7 @@ create_desktop_link() {
         chmod 0755 "$DESK_DIR/cpe-log.desktop" 2>/dev/null || true
         chown "$REAL_USER" "$DESK_DIR/cpe-log.desktop" 2>/dev/null || true
         # 部分桌面（GNOME）对 .desktop 需要「允许启动」标记
-        gio set "$DESK_DIR/cpe-log.desktop" metadata::trusted true 2>/dev/null || true
+        run_t gio set "$DESK_DIR/cpe-log.desktop" metadata::trusted true 2>/dev/null
     ) || true
 }
 create_desktop_link
