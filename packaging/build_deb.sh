@@ -48,7 +48,7 @@ rm -rf "$WORK"
 # 这里在 PyInstaller 收集源码前打上兼容补丁。
 python3 "$ROOT/packaging/patch_pywebview.py"
 
-python3 -m PyInstaller --noconfirm --clean --onedir --name CPE-Log \
+python3 -m PyInstaller --noconfirm --clean --onedir --name cpe-log \
     --paths "$ROOT/src" \
     --additional-hooks-dir "$ROOT/packaging/hooks" \
     --collect-submodules uvicorn \
@@ -74,13 +74,13 @@ mkdir -p "$DEBROOT/DEBIAN" "$DEBROOT/opt" "$DEBROOT/usr/bin" \
          "$DEBROOT/usr/share/applications" \
          "$DEBROOT/usr/share/icons/hicolor/256x256/apps"
 
-cp -a "$DIST/CPE-Log" "$DEBROOT/opt/CPE-Log"
-cp "$ROOT/assets/icon.png" "$DEBROOT/usr/share/icons/hicolor/256x256/apps/CPE-Log.png"
+cp -a "$DIST/cpe-log" "$DEBROOT/opt/cpe-log"
+cp "$ROOT/assets/icon.png" "$DEBROOT/usr/share/icons/hicolor/256x256/apps/cpe-log.png"
 
 # 麒麟（Kylin/UKUI）等桌面在应用菜单、任务栏、桌面会按不同尺寸查图标，
 # 只放 256x256 一个尺寸时部分尺寸位会回退成空白/默认图标。
 # 这里把图标铺到 hicolor 的常用尺寸目录；图标系统会按需缩放，
-# 关键是各尺寸目录都有注册名 CPE-Log.png，避免「图标消失」。
+# 关键是各尺寸目录都有注册名 cpe-log.png，避免「图标消失」。
 #
 # 桌面与任务栏统一用同一张「白底 THZJ 通号紫金」完整 logo：
 # icon-<sz>.png 由 scripts/flatten_icons.py 从 icon.png（256）缩放生成，
@@ -88,22 +88,22 @@ cp "$ROOT/assets/icon.png" "$DEBROOT/usr/share/icons/hicolor/256x256/apps/CPE-Lo
 for sz in 16 24 32 48 64 128; do
     mkdir -p "$DEBROOT/usr/share/icons/hicolor/${sz}x${sz}/apps"
     if [ -f "$ROOT/assets/icon-${sz}.png" ]; then
-        cp "$ROOT/assets/icon-${sz}.png" "$DEBROOT/usr/share/icons/hicolor/${sz}x${sz}/apps/CPE-Log.png"
+        cp "$ROOT/assets/icon-${sz}.png" "$DEBROOT/usr/share/icons/hicolor/${sz}x${sz}/apps/cpe-log.png"
     else
-        cp "$ROOT/assets/icon.png" "$DEBROOT/usr/share/icons/hicolor/${sz}x${sz}/apps/CPE-Log.png"
+        cp "$ROOT/assets/icon.png" "$DEBROOT/usr/share/icons/hicolor/${sz}x${sz}/apps/cpe-log.png"
     fi
 done
 
 # 不用符号链接做入口：包装脚本负责把启动失败写进日志并弹窗提示，
 # 否则 GLIBC 不匹配/没有浏览器时用户只会看到「点了没反应」。
-cat > "$DEBROOT/usr/bin/CPE-Log" <<'EOF'
+cat > "$DEBROOT/usr/bin/cpe-log" <<'EOF'
 #!/bin/bash
-# CPE Tracker 启动包装：任何启动失败都要在日志里留下证据。
-APP="/opt/CPE-Log/CPE-Log"
+# CPELog 启动包装：任何启动失败都要在日志里留下证据。
+APP="/opt/cpe-log/cpe-log"
 # 强制切到程序目录：桌面图标启动时工作目录可能是 $HOME 或桌面，
 # 任何相对路径（如日志库自定义目录）都不应被解析到桌面。
-cd /opt/CPE-Log || true
-STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/CPE-Log"
+cd /opt/cpe-log || true
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/cpe-log"
 if ! mkdir -p "$STATE_DIR" 2>/dev/null; then
     STATE_DIR="${TMPDIR:-/tmp}"
 fi
@@ -112,27 +112,27 @@ LOG="$STATE_DIR/launcher.log"
 show_error() {
     local code="$1"
     local msg
-    msg="CPE Tracker 启动失败（退出码 $code）。
+    msg="CPELog 启动失败（退出码 $code）。
 
 $(tail -n 15 "$LOG" 2>/dev/null | sed -e 's/\x1b\[[0-9;]*m//g')
 
 完整日志：$LOG"
     if command -v zenity >/dev/null 2>&1; then
-        zenity --error --title="CPE Tracker" --width=620 --text="$msg" >/dev/null 2>&1 && return
+        zenity --error --title="CPELog" --width=620 --text="$msg" >/dev/null 2>&1 && return
     fi
     if command -v kdialog >/dev/null 2>&1; then
-        kdialog --title "CPE Tracker" --error "$msg" >/dev/null 2>&1 && return
+        kdialog --title "CPELog" --error "$msg" >/dev/null 2>&1 && return
     fi
     if command -v xmessage >/dev/null 2>&1; then
         xmessage -center "$msg" >/dev/null 2>&1 && return
     fi
     if command -v notify-send >/dev/null 2>&1; then
-        notify-send -a "CPE Tracker" "启动失败" "$msg" >/dev/null 2>&1
+        notify-send -a "CPELog" "启动失败" "$msg" >/dev/null 2>&1
     fi
 }
 
 {
-    echo "==== $(date -Is) CPE-Log $* ===="
+    echo "==== $(date -Is) cpe-log $* ===="
 } >> "$LOG" 2>/dev/null || true
 
 # 麒麟（Kylin/UKUI）把图标缩略图缓存在 ~/.cache/ukui/icons，损坏后新图标
@@ -155,23 +155,23 @@ if [ "$rc" -ne 0 ]; then
 fi
 exit "$rc"
 EOF
-chmod 0755 "$DEBROOT/usr/bin/CPE-Log"
+chmod 0755 "$DEBROOT/usr/bin/cpe-log"
 
-cat > "$DEBROOT/usr/share/applications/CPE-Log.desktop" <<'EOF'
+cat > "$DEBROOT/usr/share/applications/cpe-log.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=CPELog
 Name[zh_CN]=CPELog
-Comment=CPE 路测轨迹与信号质量记录
-Comment[zh_CN]=CPE 路测轨迹与信号质量记录
-Exec=/usr/bin/CPE-Log
-TryExec=/usr/bin/CPE-Log
-Icon=CPE-Log
+Comment=CPE Syslog 日志诊断与实时分析
+Comment[zh_CN]=CPE Syslog 日志诊断与实时分析
+Exec=/usr/bin/cpe-log
+TryExec=/usr/bin/cpe-log
+Icon=cpe-log
 Terminal=false
 StartupNotify=true
-Path=/opt/CPE-Log
+Path=/opt/cpe-log
 Categories=Utility;Network;
-Keywords=CPE;RSRP;SINR;路测;轨迹;
+Keywords=CPE;Syslog;日志;诊断;RSRP;SINR;
 EOF
 
 cat > "$DEBROOT/DEBIAN/postinst" <<'EOF'
@@ -216,12 +216,12 @@ create_desktop_link() {
         fi
         [ -d "$DESK_DIR" ] || mkdir -p "$DESK_DIR" 2>/dev/null || exit 0
         # 删除旧快捷方式再重建（覆盖更新场景）
-        rm -f "$DESK_DIR/CPE-Log.desktop" 2>/dev/null || true
-        cp -f /usr/share/applications/CPE-Log.desktop "$DESK_DIR/CPE-Log.desktop" 2>/dev/null || true
-        chmod 0755 "$DESK_DIR/CPE-Log.desktop" 2>/dev/null || true
-        chown "$REAL_USER" "$DESK_DIR/CPE-Log.desktop" 2>/dev/null || true
+        rm -f "$DESK_DIR/cpe-log.desktop" 2>/dev/null || true
+        cp -f /usr/share/applications/cpe-log.desktop "$DESK_DIR/cpe-log.desktop" 2>/dev/null || true
+        chmod 0755 "$DESK_DIR/cpe-log.desktop" 2>/dev/null || true
+        chown "$REAL_USER" "$DESK_DIR/cpe-log.desktop" 2>/dev/null || true
         # 部分桌面（GNOME）对 .desktop 需要「允许启动」标记
-        gio set "$DESK_DIR/CPE-Log.desktop" metadata::trusted true 2>/dev/null || true
+        gio set "$DESK_DIR/cpe-log.desktop" metadata::trusted true 2>/dev/null || true
     ) || true
 }
 create_desktop_link
@@ -234,7 +234,7 @@ create_desktop_link
     [ -z "$REAL_USER" ] && exit 0
     REAL_HOME="$(getent passwd "$REAL_USER" 2>/dev/null | cut -d: -f6)"
     [ -z "$REAL_HOME" ] && exit 0
-    ENV_DIR="$REAL_HOME/.CPE-Log"
+    ENV_DIR="$REAL_HOME/.cpe-log"
     ENV_FILE="$ENV_DIR/.env"
     if [ ! -f "$ENV_FILE" ]; then
         mkdir -p "$ENV_DIR" 2>/dev/null || exit 0
@@ -250,7 +250,7 @@ ENVEOF
 
 # CPE 的 log 服务器不能选端口时固定发 514/UDP；给主程序文件加低端口绑定能力。
 if command -v setcap >/dev/null 2>&1; then
-    setcap cap_net_bind_service=+ep /opt/CPE-Log/CPE-Log 2>/dev/null || true
+    setcap cap_net_bind_service=+ep /opt/cpe-log/cpe-log 2>/dev/null || true
 fi
 exit 0
 EOF
@@ -277,29 +277,29 @@ cat > "$DEBROOT/DEBIAN/postrm" <<'EOF'
     if [ -z "$DESK_DIR" ] || [ ! -d "$DESK_DIR" ]; then
         DESK_DIR="$REAL_HOME/Desktop"
     fi
-    rm -f "$DESK_DIR/CPE-Log.desktop" 2>/dev/null || true
+    rm -f "$DESK_DIR/cpe-log.desktop" 2>/dev/null || true
 ) || true
 exit 0
 EOF
 chmod 0755 "$DEBROOT/DEBIAN/postrm"
 
-SIZE="$(du -sk "$DEBROOT/opt/CPE-Log" | cut -f1)"
+SIZE="$(du -sk "$DEBROOT/opt/cpe-log" | cut -f1)"
 cat > "$DEBROOT/DEBIAN/control" <<EOF
-Package: CPE-Log
+Package: cpe-log
 Version: $VERSION
 Section: utils
 Priority: optional
 Architecture: $ARCH
-Maintainer: CPE Tracker <noreply@local>
+Maintainer: CPE Log <noreply@local>
 Installed-Size: $SIZE
 Depends: libc6 (>= $GLIBC_BUILD), libgcc-s1, libcap2-bin, xdg-utils, xdg-user-dirs, gir1.2-gtk-3.0, gir1.2-webkit2-4.0 | gir1.2-webkit2-4.1, libwebkit2gtk-4.0-37 | libwebkit2gtk-4.1-0, libgirepository-1.0-1
 Recommends: zenity | kdialog, libnotify-bin, x11-utils
-Description: CPE real-time drive-test tracker and syslog console
- Local web app for CPE drive-test tracking and syslog diagnosis:
- real-time UDP/TCP syslog, live AT/signal curves/replay, map tracks,
- and CSV/KML export.
+Description: CPE syslog diagnosis and real-time analysis console
+ Local web app for CPE syslog diagnosis:
+ real-time UDP/TCP syslog, CPE auto-configuration, signal curves,
+ multi-color keyword highlighting, and filtered TXT export.
  .
- Data is stored in ~/.CPE-Log. The UI opens in your default browser.
+ Data is stored in ~/.cpe-log. The UI opens in your desktop window.
 EOF
 
 mkdir -p "$OUT"

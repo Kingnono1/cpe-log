@@ -175,8 +175,6 @@ else
     echo "    -> 复用构建 venv $VENV_IN"
 fi
 echo "    -> 校验/补齐构建 venv 依赖 ..."
-# 注意： 用于统一导入导出（backup.py 生成多 sheet 的 xlsx），
-# 漏装会导致 PyInstaller 不收集它，信创 Linux 上点「统一导出」报 ModuleNotFoundError -> HTTP 500。
 "$VENV_IN/bin/pip" install \
     pyinstaller fastapi 'uvicorn[standard]' httpx pydantic pydantic-settings \
     loguru python-multipart pycryptodome pywebview eval_type_backport 
@@ -250,10 +248,10 @@ cat > "$INFO" <<EOF
 
 ## 本版新增
 
-- 修复麒麟（Kylin/UKUI）安装后「图标消失」与「打开是网页版」问题。
-  - 补全 GTK/WebKit 图形运行时，独立窗口正常弹出、不再降级浏览器；
-  - 图标铺到 hicolor 16~256 多尺寸目录，覆盖麒麟菜单/任务栏/桌面查找；
-  - 启动与 postinst 清理 UKUI 图标缓存，升级后图标立即生效。
+- CPELog v1.0.0 独立版首次发布（从 CPE Tracker 拆离为独立应用）：
+  - 实时 UDP/TCP Syslog 采集与 CPE 自动配置（默认端口 8081，独立数据目录 \`~/.cpe-log\`）；
+  - 时序诊断曲线、多色关键词高亮、±50 行上下文与过滤 TXT 导出；
+  - 完整 GTK/WebKit 图形运行时与 hicolor 多尺寸图标。
 
 ## 安装
 
@@ -261,7 +259,7 @@ cat > "$INFO" <<EOF
 sudo apt-get install -y ./$(basename "$DEB")
 \`\`\`
 
-安装后从应用菜单启动，或运行 \`CPE-Log\`。
+安装后从应用菜单启动，或运行 \`cpe-log\`。
 EOF
 
 # ---- 7. 构建后校验（防止再次出现缺图形运行时/缺图标的坏包） ----
@@ -272,7 +270,7 @@ VERIFY_DEBROOT="$VERIFY_WORK/root"
 FAIL=0
 
 dpkg-deb -x "$DEB" "$VERIFY_DEBROOT"
-INTERNAL="$VERIFY_DEBROOT/opt/CPE-Log/_internal"
+INTERNAL="$VERIFY_DEBROOT/opt/cpe-log/_internal"
 
 # 7.1 大小下限：完整图形运行时的包应 > 40MB（缺库时只有 ~16MB）
 MIN_SIZE=$((40 * 1024 * 1024))
@@ -302,7 +300,7 @@ else
 fi
 
 # 7.4 图标多尺寸
-ICON_CNT=$(find "$VERIFY_DEBROOT/usr/share/icons/hicolor" -name "CPE-Log.png" 2>/dev/null | wc -l)
+ICON_CNT=$(find "$VERIFY_DEBROOT/usr/share/icons/hicolor" -name "cpe-log.png" 2>/dev/null | wc -l)
 if [ "$ICON_CNT" -ge 7 ]; then
     echo "  [ OK ] 图标已铺到 hicolor 多尺寸目录（$ICON_CNT 个）"
 else
