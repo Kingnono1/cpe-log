@@ -3010,16 +3010,34 @@
     if (updateTimer) { clearInterval(updateTimer); updateTimer = null; }
   }
 
-  function showUpdateConfirm(ver, source) {
+  function setUpdateBtnBadge(latestVer) {
+    var btn = $('btnCheckUpdate');
+    if (!btn) return;
+    var txt = btn.querySelector('.btn-update-txt');
+    if (latestVer) {
+      btn.classList.add('has-update');
+      if (txt) txt.textContent = '发现新版本';
+      btn.title = '发现新版本 v' + latestVer + '，点击立即更新';
+    } else {
+      btn.classList.remove('has-update');
+      if (txt) txt.textContent = '检查更新';
+      btn.title = '检查软件更新';
+    }
+  }
+
+  function showUpdateConfirm(ver, source, currentVer) {
     var box = $('updateProgress');
     delete box.dataset.downloadUrl;
-    $('upTitle').textContent = '发现新版本 v' + ver;
+    $('upTitle').textContent = '发现新版本';
     $('upPercent').textContent = '';
     $('upBar').hidden = true;
     $('upProxyBox').hidden = true;
     $('upActions').hidden = false;
     $('btnUpConfirm').textContent = '立即更新';
-    $('upMsg').textContent = (source ? '通道：' + source + ' · ' : '') + '点击「立即更新」后台下载并安装。';
+    $('btnUpCancel').textContent = '暂不更新';
+    var cur = currentVer ? ('当前版本 v' + currentVer + '，') : '';
+    var via = source ? ('（通过 ' + source + '）') : '';
+    $('upMsg').textContent = cur + '检测到新版本 v' + ver + via + '，是否立即下载并安装更新？';
     box.hidden = false;
   }
 
@@ -3033,6 +3051,7 @@
     if ($('upProxyInput')) $('upProxyInput').value = proxy || '';
     $('upActions').hidden = false;
     $('btnUpConfirm').textContent = '前往下载页';
+    $('btnUpCancel').textContent = '知道了';
     $('upMsg').textContent = detail || '无法连接更新源，可配置代理后重试或手动下载。';
     box.hidden = false;
   }
@@ -3064,9 +3083,15 @@
       new Promise(function (_, reject) { setTimeout(function () { reject(new Error('timeout')); }, 30000); })
     ]).then(function (d) {
       if (d && typeof d.proxy === 'string') lastUpdateProxy = d.proxy;
-      if (d && d.has_update) showUpdateConfirm(d.latest, d.source);
-      else if (d && d.error) showUpdateFail(d.url, d.error_detail, lastUpdateProxy);
-      else toast('已是最新版本 ' + (d && d.current ? d.current : ''), 'ok');
+      if (d && d.has_update) {
+        setUpdateBtnBadge(d.latest);
+        showUpdateConfirm(d.latest, d.source, d.current);
+      } else if (d && d.error) {
+        showUpdateFail(d.url, d.error_detail, lastUpdateProxy);
+      } else {
+        setUpdateBtnBadge(null);
+        toast('已是最新版本 ' + (d && d.current ? d.current : ''), 'ok');
+      }
     }).catch(function (err) {
       showUpdateFail(null, err && err.message === 'timeout' ? '检查更新超时' : '请求更新接口失败', lastUpdateProxy);
     }).finally(function () { btn.disabled = false; });
@@ -3131,6 +3156,22 @@
     bind();
     bindUpdate();
     loadAppHealth();
+    setTimeout(function () {
+      Promise.race([
+        fetch('/api/v1/update/check').then(function (r) { return r.json(); }),
+        new Promise(function (_, reject) { setTimeout(function () { reject(new Error('timeout')); }, 25000); })
+      ]).then(function (d) {
+        if (d && typeof d.proxy === 'string') lastUpdateProxy = d.proxy;
+        if (d && d.has_update) {
+          setUpdateBtnBadge(d.latest);
+          var box = $('updateProgress');
+          var btn = $('btnCheckUpdate');
+          if (box && box.hidden && !(btn && btn.disabled)) {
+            showUpdateConfirm(d.latest, d.source, d.current);
+          }
+        }
+      }).catch(function () {});
+    }, 1500);
     connectWs();
     loadHighlightState();
     switchTab('at');

@@ -204,6 +204,33 @@ body.ws-logs #btnPause { display: none; }
 
 .btn.icon { width: 30px; padding: 0; justify-content: center; font-size: 14px; }
 
+.btn-update {
+  position: relative;
+  padding: 0 10px;
+  gap: 5px;
+}
+.btn-update .update-dot {
+  display: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--danger);
+  box-shadow: 0 0 0 2px #fff;
+  flex: none;
+}
+.btn-update.has-update {
+  border-color: rgba(220, 38, 38, .45);
+  background: #fef2f2;
+  color: #b91c1c;
+}
+.btn-update.has-update:hover {
+  background: #fee2e2;
+  border-color: rgba(220, 38, 38, .65);
+}
+.btn-update.has-update .update-dot {
+  display: inline-block;
+}
+
 /* ---------------------------------------------------------------- 内联 SVG 图标
    替代彩色 emoji，避免银河麒麟等系统缺 emoji 字体导致图标无法显示。
    默认 16px，继承文字颜色；在按钮内垂直居中。 */
